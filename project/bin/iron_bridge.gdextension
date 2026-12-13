@@ -1,0 +1,10 @@
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = 4.3
+reloadable = false
+
+[libraries]
+windows.debug.x86_64 = "res://bin/windows/iron_bridge.dll"
+windows.release.x86_64 = "res://bin/windows/iron_bridge.dll"
+ios.debug.arm64 = "res://bin/ios/libiron_bridge.a"
+ios.release.arm64 = "res://bin/ios/libiron_bridge.a"

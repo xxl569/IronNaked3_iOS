@@ -1,0 +1,151 @@
+name: Build iOS TrollStore IPA (Rust + AVPlayer + Godot 4.3)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.3-stable"
+  GODOT_TEMPLATES_DIR_NAME: "4.3.stable"
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable & aarch64-apple-ios target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-ios-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-ios-
+
+      - name: Build Rust + Objective-C AVPlayer iOS arm64 staticlib
+        run: |
+          set -euo pipefail
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}"
+          export CC_aarch64_apple_ios="$(xcrun --sdk iphoneos -f clang)"
+          export AR_aarch64_apple_ios="$(xcrun --sdk iphoneos -f ar)"
+          export CFLAGS_aarch64_apple_ios="-isysroot ${IOS_SDK} -miphoneos-version-min=${IPHONEOS_DEPLOYMENT_TARGET}"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="--target=arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET} -isysroot ${IOS_SDK}"
+
+          cargo build --release --target aarch64-apple-ios -p iron_bridge
+          mkdir -p project/bin/ios
+          cp -f target/aarch64-apple-ios/release/libiron_bridge.a project/bin/ios/libiron_bridge.a
+
+          lipo -info project/bin/ios/libiron_bridge.a
+          ls -lh project/bin/ios/libiron_bridge.a
+          # 防坑 27：严禁在 pipefail 下裸用 | head
+          (nm -gU project/bin/ios/libiron_bridge.a 2>/dev/null || true) | grep -q "gdext_rust_init"
+          (nm -gU project/bin/ios/libiron_bridge.a 2>/dev/null || true) | grep -q "iron_av_create"
+          echo "Verified symbols: gdext_rust_init & iron_av_create"
+
+      - name: Cache Godot 4.3 macOS binary & Export Templates
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/godot_ci_cache
+            ~/Library/Application Support/Godot/export_templates/${{ env.GODOT_TEMPLATES_DIR_NAME }}
+          key: godot-${{ env.GODOT_VERSION }}-macos-ios-v1
+
+      - name: Install Godot 4.3 & iOS Export Templates
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/godot_ci_cache
+          mkdir -p "$HOME/Library/Application Support/Godot/export_templates/${GODOT_TEMPLATES_DIR_NAME}"
+
+          GODOT_APP="/tmp/godot_ci_cache/Godot.app"
+          if [ ! -x "${GODOT_APP}/Contents/MacOS/Godot" ]; then
+            curl -fL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip" -o /tmp/godot.zip
+            unzip -qo /tmp/godot.zip -d /tmp/godot_ci_cache
+            rm -f /tmp/godot.zip
+          fi
+
+          TMPL_DIR="$HOME/Library/Application Support/Godot/export_templates/${GODOT_TEMPLATES_DIR_NAME}"
+          if [ ! -f "${TMPL_DIR}/ios.zip" ]; then
+            curl -fL "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz" -o /tmp/templates.tpz
+            unzip -qo /tmp/templates.tpz -d /tmp/templates_extract
+            mv -f /tmp/templates_extract/templates/* "${TMPL_DIR}/"
+            rm -rf /tmp/templates.tpz /tmp/templates_extract
+          fi
+
+          "${GODOT_APP}/Contents/MacOS/Godot" --version
+
+      - name: Export Godot iOS Xcode Project & PCK
+        run: |
+          set -euo pipefail
+          GODOT_BIN="/tmp/godot_ci_cache/Godot.app/Contents/MacOS/Godot"
+          mkdir -p project/build/ios artifacts reports
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --import --quit || true
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --export-release "iOS" "build/ios/IronNaked3_iOS.xcodeproj"
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --export-pack "iOS" "${PWD}/artifacts/IronNaked3_iOS.pck"
+          ls -lh "${PWD}/artifacts/IronNaked3_iOS.pck"
+
+      - name: Build Unsigned ARM64 App via xcodebuild (-force_load Rust + AVFoundation)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "project/build/ios/IronNaked3_iOS.xcodeproj" \
+            -scheme "IronNaked3_iOS" \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath project/build/ios/derived \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}" \
+            OTHER_LDFLAGS='$(inherited) -force_load $(PROJECT_DIR)/../../bin/ios/libiron_bridge.a -framework AVFoundation -framework CoreVideo -framework CoreMedia -framework QuartzCore' \
+            build
+
+          APP_DIR="project/build/ios/derived/Build/Products/Release-iphoneos/IronNaked3_iOS.app"
+          ls -lh "${APP_DIR}/IronNaked3_iOS"
+          lipo -info "${APP_DIR}/IronNaked3_iOS"
+          (nm -gU "${APP_DIR}/IronNaked3_iOS" 2>/dev/null || true) | grep -q "gdext_rust_init"
+          (nm -gU "${APP_DIR}/IronNaked3_iOS" 2>/dev/null || true) | grep -q "iron_av_create"
+          echo "App binary verified: arm64 + gdext_rust_init + iron_av_create"
+
+      - name: Install ldid & Package Verified TrollStore IPA + Shell Template
+        run: |
+          set -euo pipefail
+          if ! command -v ldid >/dev/null 2>&1; then
+            brew install ldid || brew install procursus/tap/ldid || true
+          fi
+          command -v ldid
+          python3 tools/package_trollstore_ipa.py package \
+            --app-dir "project/build/ios/derived/Build/Products/Release-iphoneos/IronNaked3_iOS.app" \
+            --pck "artifacts/IronNaked3_iOS.pck" \
+            --entitlements "build/Entitlements_TrollStore.plist" \
+            --output "artifacts/IronNaked3_TrollStore.ipa" \
+            --out-shell "artifacts/IronNaked3_Shell.zip" \
+            --report "reports/ipa_report.json"
+          cat reports/ipa_report.json
+
+      - name: Upload TrollStore IPA & Shell Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: IronNaked3-iOS-TrollStore
+          path: |
+            artifacts/IronNaked3_TrollStore.ipa
+            artifacts/IronNaked3_Shell.zip
+            artifacts/IronNaked3_iOS.pck
+            reports/ipa_report.json
+          retention-days: 14

@@ -1,0 +1,27 @@
+# Rust 构建产物
+/target/
+
+# Godot 本地缓存与平台二进制
+/project/.godot/
+/project/build/
+/project/bin/windows/*.dll
+/project/bin/windows/*.pdb
+/project/bin/ios/*.a
+/project/bin/ios/*.framework/
+/project/saves/
+
+# 构建产物、打包临时目录与外置资产（严禁将大体积游戏资产提交入库）
+/artifacts/
+/reports/
+/build/ios/
+*.ipa
+*.pck
+*.vpak
+*.mp4
+*.mpg
+*.ogv
+*.pac
+*.log
+.DS_Store
+__pycache__/
+*.pyc
